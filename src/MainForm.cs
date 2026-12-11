@@ -28,9 +28,9 @@ internal sealed class MainForm : Form
     private readonly ComboBox view = new();
     private readonly Button add = ButtonFor("+ Задание", true);
     private readonly Button edit = ButtonFor("Настройки");
-    private readonly Button analyze = ButtonFor("Анализ");
+    private readonly Button analyze = ButtonFor("Анализ", true);
     private readonly Button apply = ButtonFor("Синхронизировать", true);
-    private readonly Button stop = ButtonFor("Стоп");
+    private readonly Button stop = ButtonFor("Стоп", true);
     private readonly Button rowMenu = ButtonFor("Действие");
     private readonly Button more = ButtonFor("Меню");
     private readonly Dictionary<string, Change> choices = new(Paths.Comparer);
@@ -41,6 +41,7 @@ internal sealed class MainForm : Form
     private IReadOnlyDictionary<string, Change> effectiveChoices = new Dictionary<string, Change>();
     private CancellationTokenSource? active;
     private Job? Selected => jobList.SelectedItem as Job;
+    private Job? displayedJob;
     private Row[] displayed = [];
     private bool hasResolvableConflicts;
     private bool switching;
@@ -162,6 +163,8 @@ internal sealed class MainForm : Form
         workspace.Controls.Add(locations, 0, 1);
 
         var commands = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
+        foreach (var button in new[] { analyze, apply, stop })
+            button.EnabledChanged += (_, _) => StyleButton(button, button.Enabled);
         commands.Controls.AddRange([analyze, apply, stop]);
         workspace.Controls.Add(commands, 0, 2);
 
@@ -196,7 +199,11 @@ internal sealed class MainForm : Form
 
         add.Click += (_, _) => Configure(null);
         edit.Click += (_, _) => Configure(Selected);
-        jobList.SelectedIndexChanged += (_, _) => { if (!switching) SelectJob(); };
+        jobList.SelectedIndexChanged += (_, _) =>
+        {
+            if (!switching && !ReferenceEquals(Selected, displayedJob))
+                SelectJob();
+        };
         jobList.DoubleClick += (_, _) => { if (Selected is { } job && active is null) Configure(job); };
         analyze.Click += async (_, _) => { if (Selected is { } job) await AnalyzeJob(job); };
         apply.Click += async (_, _) => await ApplyPlan();
@@ -357,6 +364,7 @@ internal sealed class MainForm : Form
     private void SelectJob()
     {
         var job = Selected;
+        displayedJob = job;
         heading.Text = job?.Name ?? "Задания";
         subtitle.Text = job is null ? "Создайте задание и выберите две папки." :
             $"{(job.Mode == Mode.Backup ? "Резервная копия слева направо" : "Двусторонняя синхронизация")}  ·  {JobDialog.TriggerName(job.Trigger)}";
@@ -755,11 +763,17 @@ internal sealed class MainForm : Form
         var button = new Button
         {
             Text = text, AutoSize = true, MinimumSize = new Size(85, 35), FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? Blue : Color.White, ForeColor = primary ? Color.White : Ink,
             Padding = new Padding(9, 0, 9, 0), Margin = new Padding(0, 5, 7, 3)
         };
-        button.FlatAppearance.BorderColor = primary ? Blue : Line;
+        StyleButton(button, primary);
         return button;
+    }
+
+    private static void StyleButton(Button button, bool primary)
+    {
+        button.BackColor = primary ? Blue : Color.White;
+        button.ForeColor = primary ? Color.White : Ink;
+        button.FlatAppearance.BorderColor = primary ? Blue : Line;
     }
 
     private static Label TextLabel(string text, float size, FontStyle style, Color color) =>

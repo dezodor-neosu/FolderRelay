@@ -201,7 +201,7 @@ internal sealed class MainForm : Form
         analyze.Click += async (_, _) => { if (Selected is { } job) await AnalyzeJob(job); };
         apply.Click += async (_, _) => await ApplyPlan();
         stop.Click += (_, _) => active?.Cancel();
-        more.Click += (_, _) => ShowMore();
+        ConfigureMoreMenu();
         view.SelectedIndexChanged += (_, _) => RefreshRows();
         rowMenu.Click += (_, _) => ShowActionMenu();
     }
@@ -637,34 +637,38 @@ internal sealed class MainForm : Form
         RefreshChoices();
     }
 
-    private void ShowMore()
+    private void ConfigureMoreMenu()
     {
-        var selected = Selected;
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Дублировать задание", null, (_, _) =>
+        var duplicate = menu.Items.Add("Дублировать задание", null, (_, _) =>
         {
-            if (selected is null)
+            if (Selected is not { } selected)
                 return;
             var copy = selected with { Id = Guid.NewGuid(), Name = selected.Name + " (копия)", Trigger = Trigger.Manual };
             SaveJobs([.. jobs, copy], copy.Id);
-        }).Enabled = selected is not null;
-        menu.Items.Add("Удалить задание", null, (_, _) =>
+        });
+        var delete = menu.Items.Add("Удалить задание", null, (_, _) =>
         {
-            if (selected is not null && MessageBox.Show(this, $"Удалить задание «{selected.Name}»?",
+            if (Selected is { } selected && MessageBox.Show(this, $"Удалить задание «{selected.Name}»?",
                     Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 var next = jobs.Where(job => job.Id != selected.Id).ToList();
                 SaveJobs(next, next.FirstOrDefault()?.Id);
             }
-        }).Enabled = selected is not null;
+        });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Импорт заданий…", null, (_, _) => Import());
-        menu.Items.Add("Экспорт заданий…", null, (_, _) => Export()).Enabled = jobs.Count > 0;
+        var export = menu.Items.Add("Экспорт заданий…", null, (_, _) => Export());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("История файлов", null, (_, _) => OpenHistory(selected));
+        menu.Items.Add("История файлов", null, (_, _) => OpenHistory(Selected));
         menu.Items.Add("Журнал работы", null, (_, _) => OpenLog());
-        menu.Closed += (_, _) => menu.Dispose();
-        menu.Show(more, new Point(0, 0), ToolStripDropDownDirection.AboveRight);
+        menu.Opening += (_, _) =>
+        {
+            duplicate.Enabled = delete.Enabled = Selected is not null;
+            export.Enabled = jobs.Count > 0;
+        };
+        more.Click += (_, _) => menu.Show(more, Point.Empty, ToolStripDropDownDirection.AboveRight);
+        more.Disposed += (_, _) => menu.Dispose();
     }
 
     private void Import()

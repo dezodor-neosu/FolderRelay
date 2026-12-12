@@ -43,7 +43,7 @@ internal sealed record Row(string Relative, Entry? Left, Entry? Right, Change Ac
 internal sealed record Endpoint(string Path, string Identity);
 internal sealed record Baseline(Dictionary<string, Entry> Entries);
 internal sealed record Plan(Job Job, Endpoint Left, Endpoint Right, IReadOnlyList<Row> Rows,
-    Baseline Previous);
+    Baseline Previous, IReadOnlyDictionary<string, (FileVersion Version, string Hash)> Unchanged);
 internal readonly record struct RunProgress(string Message, int Completed = 0, int Total = 0);
 internal sealed record RunResult(int Applied, int Pending, string? Error, bool Stopped = false);
 

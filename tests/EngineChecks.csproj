@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../src/Model.cs;../src/Paths.cs;../src/Engine.cs;../src/VolumeLease.cs" />
+    <Compile Include="../src/Model.cs;../src/Paths.cs;../src/Engine.cs;../src/VolumeLease.cs;../src/FileVersion.cs" />
   </ItemGroup>
 </Project>

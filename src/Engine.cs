@@ -24,9 +24,15 @@ internal sealed class Engine(Store store, string appDirectory)
     }
 
     public Plan Analyze(Job job, CancellationToken token, IProgress<RunProgress>? progress = null)
+        => BuildPlan(job, token, progress, null);
+
+    private Plan BuildPlan(Job job, CancellationToken token, IProgress<RunProgress>? progress, Plan? preview)
     {
         var (left, right) = Endpoints(job);
+        if (preview is not null && (left != preview.Left || right != preview.Right))
+            throw StalePlan();
         var previous = store.ReadState(job.Id, Pair(job, left, right));
+        var unchanged = new Dictionary<string, (FileVersion Version, string Hash)>(StringComparer.Ordinal);
         var excluded = new HashSet<string>(Names);
         var include = new Patterns(job.Include);
         var exclude = new Patterns(job.Exclude);
@@ -34,9 +40,9 @@ internal sealed class Engine(Store store, string appDirectory)
         var selected = new HashSet<string>(Names);
         var keepLeft = new HashSet<string>(Names);
         var keepRight = new HashSet<string>(Names);
-        var l = Scan(left, job, include, exclude, excluded, selected, keepLeft, token);
+        var l = Scan(left, job, include, exclude, excluded, selected, keepLeft, token, ScanHash);
         progress?.Report(new RunProgress("Читаю правую папку…"));
-        var r = Scan(right, job, include, exclude, excluded, selected, keepRight, token);
+        var r = Scan(right, job, include, exclude, excluded, selected, keepRight, token, ScanHash);
         var keys = selected
             .Where(key => !excluded.Contains(key) && !Paths.Parents(key).Any(excluded.Contains))
             .OrderBy(key => key, Names).ToArray();
@@ -89,8 +95,34 @@ internal sealed class Engine(Store store, string appDirectory)
                 (row.Action == Change.DeleteRight && b!.IsDirectory && keepRight.Contains(key)))
                 row = row with { Action = Change.None, Reason = "Папка содержит исключённые объекты" };
             rows.Add(row);
+            // Only matching pairs can skip hashing. This also excludes both halves of a move.
+            if (preview is null && (row.Action != Change.None || a is null || b is null))
+            {
+                if (a?.Hash is not null)
+                    unchanged.Remove(Path.Combine(left.Path, a.Relative));
+                if (b?.Hash is not null)
+                    unchanged.Remove(Path.Combine(right.Path, b.Relative));
+            }
         }
-        return new Plan(job, left, right, CombineMoves(rows, previous, job, token), previous);
+        return new Plan(job, left, right, CombineMoves(rows, previous, job, token), previous, unchanged);
+
+        string ScanHash(string path)
+        {
+            using var stream = File.OpenRead(path);
+            if (preview is not null)
+            {
+                if (preview.Unchanged.TryGetValue(path, out var cached) &&
+                    FileVersion.Read(stream.SafeFileHandle) == cached.Version)
+                    return cached.Hash;
+                return Digest(stream, null, token);
+            }
+
+            var version = FileVersion.Read(stream.SafeFileHandle);
+            var hash = Digest(stream, null, token);
+            if (version is { } known)
+                unchanged.Add(path, (known, hash));
+            return hash;
+        }
 
         static string? BlockingReason(string key, Dictionary<string, string> blocked)
         {
@@ -190,7 +222,8 @@ internal sealed class Engine(Store store, string appDirectory)
     };
 
     private Dictionary<string, Entry> Scan(Endpoint endpoint, Job job, Patterns include, Patterns exclude,
-        HashSet<string> excluded, HashSet<string> selected, HashSet<string> keep, CancellationToken token)
+        HashSet<string> excluded, HashSet<string> selected, HashSet<string> keep, CancellationToken token,
+        Func<string, string> scanHash)
     {
         var entries = new Dictionary<string, Entry>(Names);
         var seen = new HashSet<string>(Names);
@@ -223,7 +256,7 @@ internal sealed class Engine(Store store, string appDirectory)
                 bool matches = include.Empty || include.Matches(relative) ||
                     Paths.Parents(relative).Any(include.Matches);
                 if (isDirectory || matches)
-                    entries.Add(relative, new Entry(relative, isDirectory ? null : HashFile(path, token)));
+                    entries.Add(relative, new Entry(relative, isDirectory ? null : scanHash(path)));
                 else
                     keep.UnionWith(Paths.Parents(relative));
                 if (matches)
@@ -270,16 +303,18 @@ internal sealed class Engine(Store store, string appDirectory)
             job.Delete ? Result(Change.DeleteLeft, "Удалено справа") : Result(Change.None, "Перенос удалений выключен");
     }
 
+    private static IOException StalePlan() =>
+        new("Содержимое папок изменилось после анализа. Выполните анализ ещё раз.");
+
     public RunResult Apply(Plan plan, IReadOnlyDictionary<string, Change> choices, bool automatic,
         CancellationToken token, IProgress<RunProgress>? progress = null, Change? conflictDefault = null)
     {
         using var lease = VolumeLease.Acquire(plan.Left, plan.Right);
-        var checkedPlan = Analyze(plan.Job, token, progress);
-        if (plan.Left != checkedPlan.Left || plan.Right != checkedPlan.Right ||
-            !plan.Rows.SequenceEqual(checkedPlan.Rows) ||
+        var checkedPlan = BuildPlan(plan.Job, token, progress, plan);
+        if (!plan.Rows.SequenceEqual(checkedPlan.Rows) ||
             !plan.Previous.Entries.OrderBy(x => x.Key, Names)
                 .SequenceEqual(checkedPlan.Previous.Entries.OrderBy(x => x.Key, Names)))
-            throw new IOException("Содержимое папок изменилось после анализа. Выполните анализ ещё раз.");
+            throw StalePlan();
 
         var effective = ResolveChoices(plan, choices, conflictDefault);
         var actions = plan.Rows.Select(row => (Row: row, Action: Choice(row, effective))).ToArray();

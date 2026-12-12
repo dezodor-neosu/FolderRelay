@@ -244,6 +244,38 @@
         ExpectError(() => f.Apply(preview));
         Require(!File.Exists(Path.Combine(f.Right, "a.txt")), "stale plan was partially applied");
     }),
+    ("incremental validation detects edits with restored timestamps before any writes", f =>
+    {
+        f.Put(f.Left, "stable.txt", "one");
+        f.Put(f.Left, "old.txt", "move");
+        f.Sync(2);
+        File.Move(Path.Combine(f.Left, "old.txt"), Path.Combine(f.Left, "new.txt"));
+        f.Put(f.Left, "a.txt", "added");
+        var preview = f.Analyze();
+        var stable = Path.Combine(f.Right, "stable.txt");
+        Require(preview.Unchanged.Keys.All(path => Path.GetFileName(path) == "stable.txt"),
+            "planned files must be hashed again");
+        using (var stream = File.OpenRead(stable))
+            if (FileVersion.Read(stream.SafeFileHandle) is not null)
+                Require(preview.Unchanged.ContainsKey(stable), "unchanged hash not cached");
+
+        var stamp = File.GetLastWriteTimeUtc(stable);
+        f.Put(f.Right, "stable.txt", "two");
+        File.SetLastWriteTimeUtc(stable, stamp);
+        ExpectError(() => f.Apply(preview));
+        Require(!File.Exists(Path.Combine(f.Right, "a.txt")), "stale batch started");
+        f.Expect(f.Right, "old.txt", "move");
+    }),
+    ("missing version data falls back to reading contents", f =>
+    {
+        f.Put(f.Left, "stable.txt", "one");
+        f.Sync(1);
+        f.Put(f.Left, "a.txt", "added");
+        var preview = f.Analyze() with { Unchanged = new Dictionary<string, (FileVersion, string)>() };
+        f.Put(f.Left, "stable.txt", "two");
+        ExpectError(() => f.Apply(preview));
+        Require(!File.Exists(Path.Combine(f.Right, "a.txt")), "unverified batch started");
+    }),
     ("backup and mirror preserve original", f =>
     {
         f.Job = f.Job with { Mode = Mode.Backup };
